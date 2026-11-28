@@ -158,7 +158,7 @@ impl Snapshot {
     }
     pub fn accessibility(&self) -> String {
         format!(
-            "Ashmactool，Wi-Fi {}，{}，蓝牙{}。点击查看网络、电源与工具。",
+            "AshKit，Wi-Fi {}，{}，蓝牙{}。点击查看网络、电源与工具。",
             self.wifi.summary(),
             self.battery.summary(),
             self.bluetooth.summary()
@@ -327,7 +327,7 @@ pub struct Monitor {
     events: Vec<isize>,
     power_source: Ptr,
     pub warnings: Vec<String>,
-    pub bluetooth: crate::bluetooth::Monitor,
+    pub bluetooth: Option<crate::bluetooth::Monitor>,
 }
 impl Monitor {
     pub fn new(target: &AnyObject) -> Self {
@@ -351,8 +351,7 @@ impl Monitor {
             } else {
                 CFRunLoopAddSource(CFRunLoopGetMain(), power_source, kCFRunLoopCommonModes);
             }
-            let bluetooth = crate::bluetooth::Monitor::new(target);
-            warnings.extend(bluetooth.warnings.iter().cloned());
+            let bluetooth = crate::bluetooth::authorized().then(|| crate::bluetooth::Monitor::new(target));
             Self {
                 bluetooth,
                 client,

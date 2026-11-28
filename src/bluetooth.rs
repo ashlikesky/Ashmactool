@@ -110,7 +110,14 @@ fn hid_connected() -> Option<bool> {
         Some(found)
     }
 }
+unsafe extern "C" {
+    fn ash_bluetooth_allowed() -> bool;
+}
+pub fn authorized() -> bool {
+    unsafe { ash_bluetooth_allowed() }
+}
 pub fn read() -> State {
+    if !authorized() { return State::Unavailable; }
     unsafe {
         let host: Option<Obj> = msg_send![class!(IOBluetoothHostController), defaultController];
         if let Some(host) = host {
@@ -136,7 +143,7 @@ pub fn read() -> State {
 }
 /// Runs on the main thread, after a delegate queued the device object.
 pub fn remember(device: *mut AnyObject) {
-    if device.is_null() {
+    if device.is_null() || !authorized() {
         return;
     }
     EVENT_DEVICES.with(|s| unsafe {

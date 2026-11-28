@@ -27,7 +27,7 @@ impl KeepAwake {
             return Ok(());
         }
         let kind = native::string("PreventUserIdleDisplaySleep");
-        let name = native::string("Ashmactool: keep display awake");
+        let name = native::string("AshKit: keep display awake");
         let mut id = 0;
         let code = unsafe {
             IOPMAssertionCreateWithName(

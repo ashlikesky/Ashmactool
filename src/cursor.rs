@@ -275,52 +275,54 @@ impl Api {
             ))
         }
     }
-    pub fn preset_theme(&self, style: &str, size: f64) -> Result<BTreeMap<String, Cursor>> {
-        let mut entries = BTreeMap::new();
+    pub fn visit_preset(&self, style: &str, size: f64, mut visit: impl FnMut(String, Cursor) -> Result<()>) -> Result<()> {
         let arrows = self.names();
         for n in self.discover() {
-            if n.ends_with(".Empty") {
-                continue;
-            } // Hidden stays hidden.
-            if arrows.contains(&n) || n == "com.apple.cursor.0" {
-                entries.insert(n, Cursor::preset(style, size)?);
-            } else if let Some(kind) = geometric_kind(&n) {
-                entries.insert(n, Cursor::geometric(style, size, kind)?);
-            } else if n == "com.apple.cursor.7" || n == "com.apple.cursor.8" {
-                let images = native::array();
-                for scale in [1, 2] {
-                    let img = graphics::crosshair(style, scale, n.ends_with(".8"))?;
-                    unsafe {
-                        native::append(&images, &*img.0.cast::<AnyObject>());
+            objc2::rc::autoreleasepool(|_| -> Result<()> {
+                if n.ends_with(".Empty") {
+                    return Ok(());
+                } // Hidden stays hidden.
+                if arrows.contains(&n) || n == "com.apple.cursor.0" {
+                    visit(n, Cursor::preset(style, size)?)?;
+                } else if let Some(kind) = geometric_kind(&n) {
+                    visit(n, Cursor::geometric(style, size, kind)?)?;
+                } else if n == "com.apple.cursor.7" || n == "com.apple.cursor.8" {
+                    let images = native::array();
+                    for scale in [1, 2] {
+                        let img = graphics::crosshair(style, scale, n.ends_with(".8"))?;
+                        unsafe {
+                            native::append(&images, &*img.0.cast::<AnyObject>());
+                        }
                     }
+                    visit(
+                        n,
+                        Cursor {
+                            size: Size::new(size, size),
+                            hot: Point::new(size / 2., size / 2.),
+                            frames: 1,
+                            duration: 0.,
+                            images,
+                        },
+                    )?;
+                } else if let Ok(original) = self.snapshot(&n) {
+                    if original.frames > 24 && !native_wait(&n) {
+                        return Ok(());
+                    }
+                    // Legacy badge aliases may report placeholder images. Use the
+                    // matching full CoreCursor silhouette rather than a placeholder.
+                    let source = match n.as_str() {
+                        "com.apple.coregraphics.Alias" => self.snapshot("com.apple.cursor.2")?,
+                        "com.apple.coregraphics.Copy" => self.snapshot("com.apple.cursor.5")?,
+                        "com.apple.coregraphics.Move" => self.snapshot("com.apple.cursor.39")?,
+                        "com.apple.coregraphics.IBeamXOR" => self.snapshot("com.apple.cursor.1")?,
+                        _ => original,
+                    };
+                    visit(n, Cursor::themed(&source, style, size)?)?;
                 }
-                entries.insert(
-                    n,
-                    Cursor {
-                        size: Size::new(size, size),
-                        hot: Point::new(size / 2., size / 2.),
-                        frames: 1,
-                        duration: 0.,
-                        images,
-                    },
-                );
-            } else if let Ok(original) = self.snapshot(&n) {
-                if original.frames > 24 && !native_wait(&n) {
-                    continue;
-                }
-                // Legacy badge aliases may report placeholder images. Use the
-                // matching full CoreCursor silhouette rather than a placeholder.
-                let source = match n.as_str() {
-                    "com.apple.coregraphics.Alias" => self.snapshot("com.apple.cursor.2")?,
-                    "com.apple.coregraphics.Copy" => self.snapshot("com.apple.cursor.5")?,
-                    "com.apple.coregraphics.Move" => self.snapshot("com.apple.cursor.39")?,
-                    "com.apple.coregraphics.IBeamXOR" => self.snapshot("com.apple.cursor.1")?,
-                    _ => original,
-                };
-                entries.insert(n, Cursor::themed(&source, style, size)?);
-            }
+                Ok(())
+            })?;
         }
-        Ok(entries)
+        Ok(())
     }
     pub fn refresh(&self, name: &str) {
         if let Ok(n) = CString::new(name) {
@@ -642,62 +644,45 @@ impl Engine {
             skipped: Vec::new(),
         })
     }
-    fn persist_backup(&mut self) -> Result<()> {
-        let root = native::dictionary();
-        let entries = native::dictionary();
-        for (name, c) in &self.backups {
-            native::insert(&entries, name, &*objc2::rc::autoreleasepool(|_| c.plist())?);
+    pub fn apply(&mut self, desired: BTreeMap<String, Cursor>) -> Result<()> {
+        let mut encoded = BTreeMap::new();
+        for (name, cursor) in desired {
+            graphics::validate(cursor.size, cursor.hot, cursor.frames, cursor.duration)?;
+            encoded.insert(name, objc2::rc::autoreleasepool(|_| cursor.plist())?);
         }
-        native::insert(&root, "Cursors", &entries);
+        self.install_encoded(encoded)
+    }
+    fn install_encoded(&mut self, mut encoded: BTreeMap<String, Obj>) -> Result<()> {
+        self.restore()?;
+        let originals = native::dictionary();
+        let mut skipped = Vec::new();
+        for name in encoded.keys() {
+            objc2::rc::autoreleasepool(|_| -> Result<()> {
+                match self.api.snapshot(name) {
+                    Ok(c) if c.frames <= 24 || native_wait(name) => {
+                        native::insert(&originals, name, &*c.plist()?);
+                    }
+                    Ok(_) => skipped.push((name.clone(), format!("{name} 原生动画无法完整恢复，保持原样"))),
+                    Err(e) => skipped.push((name.clone(), e)),
+                }
+                Ok(())
+            })?;
+        }
+        self.skipped.clear();
+        for (name, reason) in skipped {
+            encoded.remove(&name);
+            self.skipped.push(reason);
+        }
+        if encoded.is_empty() {
+            return Err(format!("没有可安全替换的指针：{}", self.skipped.join("；")));
+        }
+        // Persist all originals before the first registration. Only compressed
+        // representations survive an iteration through either theme.
+        let root = native::dictionary();
+        native::insert(&root, "Cursors", &originals);
         native::write_plist(&self.backup_path, &root)?;
         self.backup_archive = Some(root);
-        Ok(())
-    }
-    pub fn apply(&mut self, mut desired: BTreeMap<String, Cursor>) -> Result<()> {
-        // Fully prepare and validate before restoring or touching global state.
-        for c in desired.values() {
-            graphics::validate(c.size, c.hot, c.frames, c.duration)?;
-        }
-        let mut encoded = BTreeMap::new();
-        for (name, cursor) in &desired {
-            encoded.insert(
-                name.clone(),
-                objc2::rc::autoreleasepool(|_| cursor.plist())?,
-            );
-        }
-        self.restore()?;
-        let mut missing = vec![];
-        for name in desired.keys() {
-            match self.api.snapshot(name) {
-                Ok(c) if c.frames <= 24 || native_wait(name) => {
-                    self.backups.insert(name.clone(), c);
-                }
-                Ok(_) => missing.push((
-                    name.clone(),
-                    format!("{name} 原生动画无法完整恢复，保持原样"),
-                )),
-                Err(e) => missing.push((name.clone(), e)),
-            }
-        }
-        // Unknown legacy aliases are skipped, never changed without a restorable backup.
-        for (name, _) in &missing {
-            desired.remove(name);
-        }
-        self.skipped = missing.iter().map(|(_, e)| e.clone()).collect();
-        if desired.is_empty() {
-            return Err(format!(
-                "没有可安全替换的指针：{}",
-                missing
-                    .iter()
-                    .map(|(_, e)| e.as_str())
-                    .collect::<Vec<_>>()
-                    .join("；")
-            ));
-        }
-        self.persist_backup()?;
-        encoded.retain(|name, _| desired.contains_key(name));
         self.active = encoded;
-        drop(desired);
         if let Err(e) = self.reapply() {
             let rollback = self.restore();
             return Err(format!(
@@ -713,15 +698,17 @@ impl Engine {
         if let Some(name) = self.active.keys().find(|n| n.contains("Arrow")) {
             self.api.refresh(name);
         }
-        // The file has been persisted before registration. Keep it for recovery
-        // without retaining the original decoded sprites for the whole session.
-        self.backups.clear();
         self.error = None;
         Ok(())
     }
     pub fn preset(&mut self, style: &str, size: f64) -> Result<()> {
         self.restore()?;
-        self.apply(self.api.preset_theme(style, size)?)
+        let mut encoded = BTreeMap::new();
+        self.api.visit_preset(style, size, |name, cursor| {
+            encoded.insert(name, cursor.plist()?);
+            Ok(())
+        })?;
+        self.install_encoded(encoded)
     }
     pub fn picture(&mut self, path: &Path, size: f64, hot: Point) -> Result<()> {
         let mut entries = BTreeMap::new();

@@ -28,12 +28,23 @@ pub fn set_state(snapshot: &Snapshot, show_percent: bool) {
     SHOW_PERCENT.with(|s| s.set(show_percent));
     STATE.with(|s| *s.borrow_mut() = snapshot.clone());
 }
+const RING_WIDTH: f64 = OUTER_RADIUS * 2. + STROKE;
+const LABEL_GAP: f64 = 2.;
+
+fn percent_attributes() -> Obj {
+    let attrs = native::dictionary();
+    let font: Obj = unsafe { msg_send![class!(NSFont), monospacedDigitSystemFontOfSize:11f64,weight:0.23f64] };
+    native::insert(&attrs, "NSFont", &font);
+    attrs
+}
+
 pub fn width(snapshot: &Snapshot, show_percent: bool) -> f64 {
-    if show_percent && snapshot.battery.percent_label().is_some() {
-        64.
-    } else {
-        28.
+    if let Some(label) = snapshot.battery.percent_label().filter(|_| show_percent) {
+        let attrs = percent_attributes();
+        let measured: Size = unsafe { msg_send![&*native::string(&label), sizeWithAttributes:&*attrs] };
+        return (RING_WIDTH + LABEL_GAP + measured.width + 3.).ceil();
     }
+    22.
 }
 pub fn install(button: &AnyObject) -> Result<Obj> {
     static VIEW_CLASS: OnceLock<&'static objc2::runtime::AnyClass> = OnceLock::new();
@@ -113,27 +124,26 @@ fn draw_status(s: &Snapshot, show_percent: bool, color: &AnyObject, size: Size) 
         } else {
             None
         };
+        let label = text.map(|s| {
+            let attrs = percent_attributes();
+            native::insert(&attrs, "NSColor", color);
+            let value = native::string(&s);
+            let measured: Size = msg_send![&*value, sizeWithAttributes:&*attrs];
+            (value, attrs, measured)
+        });
+        let group_width = RING_WIDTH + label.as_ref().map_or(0., |(_, _, size)| LABEL_GAP + size.width);
+        let leading = (size.width - group_width) / 2.;
+        let x = leading + RING_WIDTH / 2. - 11.;
         let _: () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
         let t: Obj = msg_send![class!(NSAffineTransform), transform];
-        let x = if text.is_some() {
-            3.
-        } else {
-            (size.width - 22.) / 2.
-        };
         let _: () = msg_send![&t,translateXBy:x,yBy:(size.height-22.)/2.];
         let _: () = msg_send![&t, concat];
         let result = draw(s, color);
         let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
         result?;
-        if let Some(text) = text {
-            let attrs = native::dictionary();
-            let font: Obj =
-                msg_send![class!(NSFont),monospacedDigitSystemFontOfSize:11f64,weight:0.23f64];
-            native::insert(&attrs, "NSFont", &font);
-            native::insert(&attrs, "NSColor", color);
-            let text = native::string(&text);
-            let measured: Size = msg_send![&*text, sizeWithAttributes:&*attrs];
-            let _: () = msg_send![&*text, drawAtPoint:Point::new(27., (size.height-measured.height)/2.), withAttributes:&*attrs];
+        if let Some((value, attrs, measured)) = label {
+            let origin = Point::new(leading + RING_WIDTH + LABEL_GAP, (size.height - measured.height) / 2.);
+            let _: () = msg_send![&*value, drawAtPoint:origin, withAttributes:&*attrs];
         }
         Ok(())
     }
@@ -471,7 +481,7 @@ pub fn export(directory: &Path) -> Result<()> {
                 let _: () = msg_send![&t,translateXBy:x+36.,yBy:112.-row as f64*42.];
                 let _: () = msg_send![&t,scaleBy:2f64];
                 let _: () = msg_send![&t, concat];
-                draw_status(&s, true, &fg, Size::new(64., 22.))?;
+                draw_status(&s, true, &fg, Size::new(width(&s, true), 22.))?;
                 let _: () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
             }
         }

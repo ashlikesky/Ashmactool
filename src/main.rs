@@ -25,7 +25,7 @@ fn singleton() -> Result<File> {
         .open(dir.join("app.lock"))
         .map_err(|e| e.to_string())?;
     if unsafe { flock(f.as_raw_fd(), 2 | 4) } != 0 {
-        return Err("Ashmactool已经在运行，请使用菜单栏图标操作。".into());
+        return Err("AshKit已经在运行，请使用菜单栏图标操作。".into());
     }
     Ok(f)
 }
@@ -33,7 +33,7 @@ fn main() {
     if let Err(e) = autoreleasepool(|_| entry()) {
         eprintln!("{e}");
         if std::env::args().len() == 1 {
-            native::alert("Ashmactool", &e);
+            native::alert("AshKit", &e);
         }
         std::process::exit(1);
     }
@@ -50,7 +50,7 @@ fn entry() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("--help") => {
             println!(
-                "Ashmactool 0.5.3\n默认：运行菜单栏应用\n--status-doctor：读取 Wi-Fi、电源和蓝牙连接信息，不修改状态\n--status-preview DIRECTORY：导出菜单栏图标预览\n--status-icon-test：验证电量圆弧与充电配色\n--doctor：检查接口与系统箭头，不修改指针\n--inspect FILE.cape：验证主题，不修改指针\n--preview DIRECTORY：导出箭头 PNG\n--preview-all DIRECTORY：导出整套指针预览\n--restore：恢复本工具保存的原始指针\n--self-test：短暂注册内置指针，检查后立即恢复\n--power-self-test：回读屏幕唤醒请求，再释放并回读\n--ui-smoke-test：验证原生菜单动作并恢复测试前配置"
+                "AshKit 0.8.5\n默认：运行菜单栏应用\n--status-doctor：读取 Wi-Fi、电源和蓝牙连接信息，不修改状态\n--status-preview DIRECTORY：导出菜单栏图标预览\n--status-icon-test：验证电量圆弧与充电配色\n--doctor：检查接口与系统箭头，不修改指针\n--inspect FILE.cape：验证主题，不修改指针\n--preview DIRECTORY：导出箭头 PNG\n--preview-all DIRECTORY：导出整套指针预览\n--restore：恢复本工具保存的原始指针\n--self-test：短暂注册内置指针，检查后立即恢复\n--power-self-test：回读屏幕唤醒请求，再释放并回读\n--ui-smoke-test：验证原生菜单动作并恢复测试前配置"
             );
             Ok(())
         }
@@ -130,7 +130,7 @@ fn entry() -> Result<()> {
             for style in ["glow", "dark", "light"] {
                 let folder = dir.join(style);
                 std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-                for (name, cursor) in api.preset_theme(style, 56.)? {
+                api.visit_preset(style, 56., |name, cursor| {
                     let rep = native::at(&cursor.images, 1);
                     unsafe extern "C" {
                         fn CGImageRetain(p: *const std::ffi::c_void) -> *const std::ffi::c_void;
@@ -141,8 +141,8 @@ fn entry() -> Result<()> {
                     let frame = graphics::first_frame(&image, cursor.frames)?;
                     let path = folder.join(format!("{name}.png"));
                     std::fs::write(path, native::bytes(&*frame.png()?))
-                        .map_err(|e| e.to_string())?;
-                }
+                        .map_err(|e| e.to_string())
+                })?;
             }
             println!("full_theme_preview={}", dir.display());
             Ok(())
@@ -174,14 +174,16 @@ fn entry() -> Result<()> {
                 .transpose()?
                 .unwrap_or(28.);
             autoreleasepool(|_| engine.preset(style, size))?;
-            // Reapply after all temporary decoded images have been released.
-            autoreleasepool(|_| engine.reapply())?;
-            let checked = autoreleasepool(|_| engine.verify_active());
+            // Check the initial registration and the event-driven reapplication path.
+            // Always proceed to restoration, including on a readback or reapply failure.
+            let checked = autoreleasepool(|_| engine.verify_active())
+                .and_then(|()| autoreleasepool(|_| engine.reapply()))
+                .and_then(|()| autoreleasepool(|_| engine.verify_active()));
             if let Err(e) = &checked {
                 eprintln!("theme_readback_error={e}");
             }
             println!(
-                "theme_states={} compressed_reapply=passed full_theme_registration_readback={}",
+                "theme_states={} initial_and_compressed_registration_readback={}",
                 engine.active_count(),
                 if checked.is_ok() { "passed" } else { "failed" }
             );

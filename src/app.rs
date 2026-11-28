@@ -110,6 +110,14 @@ impl Preferences {
         }
     }
 }
+unsafe extern "C" {
+    fn ash_panel_install(status: *const AnyObject, menu: *const AnyObject);
+    fn ash_panel_changed();
+    fn ash_bluetooth_prepare();
+    fn ash_organizer_attach(status: *const AnyObject);
+    fn ash_organizer_menu(menu: *const AnyObject);
+}
+
 struct App {
     engine: Engine,
     prefs: Preferences,
@@ -144,7 +152,7 @@ fn action(f: impl FnOnce(&mut App) -> Result<()>) {
             result
         });
         if let Err(e) = result {
-            native::alert("Ashmactool", &e);
+            native::alert("AshKit", &e);
         }
     });
     BUSY.with(|b| b.set(false));
@@ -216,6 +224,7 @@ impl App {
             let description = self.snapshot.accessibility();
             let _: () = msg_send![&button,setAccessibilityLabel:&*native::string(&description)];
             let _: () = msg_send![&button,setToolTip:&*native::string(&description)];
+            ash_panel_changed();
         }
     }
     fn system_menus(&self) {
@@ -334,7 +343,7 @@ impl App {
             true,
         );
         if let Some(monitor) = &self.monitor {
-            for warning in &monitor.warnings {
+            for warning in monitor.warnings.iter().chain(monitor.bluetooth.iter().flat_map(|b| &b.warnings)) {
                 self.add(&self.battery_menu, warning, None, 79, false, false);
             }
         }
@@ -409,9 +418,9 @@ impl App {
             self.add(
                 &self.menu,
                 if self.last_error.is_some() {
-                    "Ashmactool · 需要重试"
+                    "AshKit · 需要重试"
                 } else {
-                    "Ashmactool"
+                    "AshKit"
                 },
                 None,
                 0,
@@ -420,6 +429,7 @@ impl App {
             );
             self.separator(&self.menu);
             self.system_menus();
+            ash_organizer_menu(Obj::as_ptr(&self.menu));
             self.separator(&self.menu);
             for (tag, key, label) in [
                 (1, "glow", "柔光主题"),
@@ -530,7 +540,7 @@ impl App {
             );
             self.add(
                 &self.menu,
-                "关于 Ashmactool…",
+                "关于 AshKit…",
                 Some(sel!(about:)),
                 31,
                 false,
@@ -548,6 +558,38 @@ impl App {
         }
     }
 }
+// Called on the main thread. Swift takes ownership of this immutable snapshot.
+#[unsafe(no_mangle)]
+extern "C" fn ash_panel_snapshot() -> *mut AnyObject {
+    let values = native::dictionary();
+    APP.with(|slot| {
+        let slot = slot.borrow();
+        let Some(a) = slot.as_ref() else { return };
+        let wifi = &a.snapshot.wifi;
+        let battery = &a.snapshot.battery;
+        let fields = [
+            ("wifi", wifi.summary().to_owned()),
+            ("ssid", wifi.ssid.clone().unwrap_or_default()),
+            ("bluetooth", a.snapshot.bluetooth.summary().to_owned()),
+            ("battery", battery.summary()),
+            ("percent", battery.percent_label().unwrap_or_default()),
+            ("batteryIcon", if battery.charging() { "battery.100percent.bolt" } else if battery.low() { "battery.25percent" } else { "battery.75percent" }.into()),
+            ("style", if a.engine.active_count() > 0 { a.prefs.label() } else { "系统默认" }.to_owned()),
+        ];
+        for (key, value) in fields { native::insert(&values, key, &native::string(&value)); }
+        for (key, value) in [("rssi", wifi.rssi.map(|n| format!("{n} dBm"))),
+            ("noise", wifi.noise.map(|n| format!("{n} dBm"))),
+            ("rate", wifi.rate.map(|n| format!("{n:.0} Mbps"))),
+            ("channel", wifi.channel.map(|n| n.to_string()))] {
+            if let Some(value) = value { native::insert(&values, key, &native::string(&value)); }
+        }
+    });
+    Obj::into_raw(values)
+}
+#[unsafe(no_mangle)]
+extern "C" fn ash_bluetooth_access_changed() {
+    refresh_system_status();
+}
 pub(crate) fn refresh_system_status() {
     if BUSY.with(|b| b.replace(true)) {
         PENDING_STATUS.with(|p| p.set(true));
@@ -557,7 +599,15 @@ pub(crate) fn refresh_system_status() {
         APP.with(|slot| {
             if let Some(a) = slot.borrow_mut().as_mut() {
                 if let Some(monitor) = a.monitor.as_mut() {
-                    monitor.bluetooth.sync();
+                    if crate::bluetooth::authorized() {
+                        if let Some(bluetooth) = &mut monitor.bluetooth {
+                            bluetooth.sync();
+                        } else {
+                            monitor.bluetooth = Some(crate::bluetooth::Monitor::new(&a.target));
+                        }
+                    } else {
+                        monitor.bluetooth = None;
+                    }
                 }
                 let snapshot = Snapshot::read();
                 if snapshot != a.snapshot {
@@ -860,18 +910,17 @@ extern "C-unwind" fn login(_: &AnyObject, _: Sel, _: *mut AnyObject) {
         if login_status() == 2 {
             native::alert(
                 "登录时启动",
-                "请在系统设置 → 通用 → 登录项中允许Ashmactool。",
+                "请在系统设置 → 通用 → 登录项中允许AshKit。",
             )
         }
         Ok(())
     });
 }
 extern "C-unwind" fn about(_: &AnyObject, _: Sel, _: *mut AnyObject) {
-    action(|_| {
-        native::alert(
-            "Ashmactool 0.5.3",
-            "Rust 编写的原生菜单栏工具箱。\n\nWi-Fi / 电量 / 蓝牙组合图标 · 指针样式 · PNG / .cape 导入 · 保持屏幕唤醒\n\n屏幕唤醒防止闲置熄屏；合盖、手动睡眠和锁屏仍由系统处理。关闭开关或退出时释放。重启应用默认关闭。\n\n退出时恢复原始指针。系统沙滩球受接口限制以 24 帧恢复原生外观和周期，完整原始帧单独保留。\n\n私有光标接口思路来自 Alex Zielenski 的 Mousecape；参考 sdmj76 的现代版本。独立 Rust 实现采用 MIT 许可，第三方声明随包保留。\n\n部分应用自行绘制指针，可能覆盖系统主题。系统升级后可能需要兼容性更新。\n\n导入主题和原始指针备份保存在用户的 Application Support/Ashmactool 中。",
-        );
+    action(|_| unsafe {
+        let app: Obj = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![&app, activateIgnoringOtherApps: true];
+        let _: () = msg_send![&app, orderFrontStandardAboutPanel: std::ptr::null::<AnyObject>()];
         Ok(())
     });
 }
@@ -914,7 +963,7 @@ pub fn run(smoke_test: bool) -> Result<()> {
             None
         };
         let mut builder =
-            ClassBuilder::new(c"AshmactoolActions", class!(NSObject)).ok_or("无法注册菜单动作")?;
+            ClassBuilder::new(c"AshKitActions", class!(NSObject)).ok_or("无法注册菜单动作")?;
         for (selector, callback) in [
             (
                 sel!(choose:),
@@ -974,7 +1023,7 @@ pub fn run(smoke_test: bool) -> Result<()> {
         let _: bool = msg_send![&app,setActivationPolicy:1isize];
         let _: () = msg_send![&app,setDelegate:&*target];
         let statusbar: Obj = msg_send![class!(NSStatusBar), systemStatusBar];
-        let status: Obj = msg_send![&statusbar,statusItemWithLength:28f64];
+        let status: Obj = msg_send![&statusbar,statusItemWithLength:22f64];
         let button: Obj = msg_send![&status, button];
         let icon_view = status_icon::install(&button)?;
         let snapshot = Snapshot::read();
@@ -982,7 +1031,7 @@ pub fn run(smoke_test: bool) -> Result<()> {
         let menu: Obj = msg_send![class!(NSMenu), new];
         let _: () = msg_send![&menu,setAutoenablesItems:false];
         let _: () = msg_send![&menu,setDelegate:&*target];
-        let _: () = msg_send![&status,setMenu:&*menu];
+
         let mut engine = Engine::new(native::support()?.join("original.cape"))?;
         engine.restore()?;
         let prefs = Preferences::load()?;
@@ -1015,8 +1064,11 @@ pub fn run(smoke_test: bool) -> Result<()> {
                 native::alert("无法应用保存的指针", &e);
             }
         }
+        ash_organizer_attach(Obj::as_ptr(&state.status));
         state.rebuild();
+        ash_panel_install(Obj::as_ptr(&state.status), Obj::as_ptr(&state.menu));
         APP.with(|slot| *slot.borrow_mut() = Some(state));
+        if !smoke_test { ash_bluetooth_prepare(); }
         let workspace: Obj = msg_send![class!(NSWorkspace), sharedWorkspace];
         let center: Obj = msg_send![&workspace, notificationCenter];
         for n in [
@@ -1030,6 +1082,12 @@ pub fn run(smoke_test: bool) -> Result<()> {
         let _: () = msg_send![&center,addObserver:&*target,selector:sel!(wake:),name:&*native::string("NSApplicationDidChangeScreenParametersNotification"),object:std::ptr::null::<AnyObject>()];
         Ok::<_, String>((app, statusbar, target, settings_path, saved_settings))
     })?;
+    // The saved theme can contain large animation rasters. Return unused
+    // allocator pages after the startup pool drains, before entering AppKit.
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
     // Native smoke actions run after the startup pool drains as well, checking
     // that the menu, cursor images and notification targets remain owned.
     autoreleasepool(|_| unsafe {
@@ -1084,9 +1142,17 @@ pub fn run(smoke_test: bool) -> Result<()> {
                     let width:isize=msg_send![&rep,pixelsWide];
                     if width<22 {return Err("图标实际尺寸无效".into());}
                     if !a.monitor.as_ref().unwrap().warnings.is_empty() {return Err("部分系统事件订阅失败".into());}
-                    let subscriptions=a.monitor.as_ref().unwrap().bluetooth.subscriptions();
-                    if !subscriptions.0||subscriptions.2!=2 {return Err("蓝牙事件订阅不完整".into());}
-                    println!("bluetooth_connect=registered disconnect_watches={} hid_events={}",subscriptions.1,subscriptions.2);
+                    if let Some(bt) = &a.monitor.as_ref().unwrap().bluetooth {
+                        let subscriptions = bt.subscriptions();
+                        if !bt.warnings.is_empty() || !subscriptions.0 || subscriptions.2 != 2 {
+                            return Err("蓝牙事件订阅不完整".into());
+                        }
+                        println!("bluetooth_connect=registered disconnect_watches={} hid_events={}", subscriptions.1, subscriptions.2);
+                    } else if crate::bluetooth::authorized() {
+                        return Err("已授权蓝牙但事件订阅缺失".into());
+                    } else {
+                        println!("bluetooth_permission=unavailable classic_subscriptions=deferred");
+                    }
                     println!("native_status_view=passed tracking_items_preserved=passed desktop_menu=passed wifi_events=6 power_events=registered");
                     Ok(())
                 })?;

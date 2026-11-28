@@ -1,16 +1,18 @@
-# Ashmactool
+# AshKit
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-<img src="assets/AppIcon.png" width="160" alt="Ashmactool 图标">
+<img src="assets/AppIcon.png" width="160" alt="AshKit 图标">
 
-Rust 编写的 macOS 菜单栏小工具箱。原生 AppKit 界面、单进程、没有 WebView，空闲时通过系统事件响应变化。指针缓存使用无损 PNG，重新应用或恢复时才解码；后台状态变化只刷新图标，菜单打开前更新内容。
+Rust 与 Swift 编写的 macOS 菜单栏小工具箱。原生 AppKit 界面、单进程、没有 WebView，空闲时通过系统事件响应变化。指针缓存使用无损 PNG，重新应用或恢复时才解码；后台状态变化只刷新图标，菜单打开前更新内容。
 
 ## 工具
 
 | 工具 | 功能 |
 | --- | --- |
 | 菜单栏组合图标 | Wi-Fi 与电量共用一个圆形外轮廓，蓝牙连接时中心圆点变蓝；充电显示绿色圆弧和嵌入外圈的闪电；点击查看网络与电源信息 |
+| 系统监控 | CPU、GPU、内存使用率及主网络接口的上下行速率，支持趋势图与独立菜单栏显示选项 |
+| 菜单栏整理 | macOS 27 起支持按应用分组、原地收放和收纳面板，支持全局快捷键 ⌥⌘B |
 | 指针样式 | 柔光 / 黑色 / 白色整套主题，覆盖文本、链接、拖动、缩放和忙碌等状态；支持 PNG / .cape 导入 |
 | 保持屏幕唤醒 | 开关控制，防止闲置熄屏，关闭或退出时释放，重启应用默认关闭 |
 
@@ -20,11 +22,27 @@ Rust 编写的 macOS 菜单栏小工具箱。原生 AppKit 界面、单进程、
 
 ## 下载与使用
 
-在 GitHub [Releases](https://github.com/ashlikesky/Ashmactool/releases) 下载 `Ashmactool-macOS-arm64.zip`，解压，将 `Ashmactool.app` 拖入 `/Applications` 后打开。点击菜单栏的组合图标操作。
+下载 [Apple Silicon 安装包](https://github.com/ashlikesky/Ashmactool/releases/latest/download/AshKit-macOS-arm64.zip)，解压后将 `AshKit.app` 放入 `/Applications` 后打开。点击菜单栏的组合图标进入面板，右键可访问命令菜单。已有 Ashmactool 用户继续使用原来的本地设置和指针备份。
 
 当前发布包针对 Apple Silicon。最低构建目标是 macOS 14，实际运行验证环境见 [VALIDATION.md](VALIDATION.md)。本地包为 ad hoc 签名，尚未使用 Developer ID 签名和公证；若系统提示无法验证开发者，使用系统设置 → 隐私与安全性中的“仍要打开”。
 
 退出应用会恢复本工具保存的原始指针并释放屏幕唤醒请求。登录启动需要将应用放入固定位置，再使用菜单中的“登录时启动”。
+
+## 系统监控
+
+首页的 **系统监控** 开关控制采样和常驻读数；关闭后保留各项勾选，开启后恢复。点击同一行的标题打开详情。页面每 2 秒采样一次，显示最近最多 30 次采样。底部可分别勾选 CPU、GPU、内存和网速，所选指标合并在一个菜单栏项目中，点击可直接打开详情。顶栏依次用芯片、屏幕、叠层表示 CPU、GPU、内存；这三项上方显示图标、下方显示百分比；网速共用一列，上排 ↑ 上传、下排 ↓ 下载，使用 B/K/M/G 简写，悬停显示完整名称及每秒速率。默认关闭常驻显示；网络速率区默认遮住本机 IP 的后半部分。点眼睛临时显示，或点复制按钮直接复制完整地址。退出监控页后只继续采集已勾选的项目，全部关闭时停止采样。
+
+CPU 使用率取各核心合计的忙碌时间占比。GPU 取驱动报告的设备利用率，多 GPU 显示最繁忙设备。内存统计不可清除的匿名页、压缩器和有线内存，占比以物理内存为分母。上下行网速取当前主接口的 64 位字节计数差值，使用十进制 KB/s、MB/s；首个采样间隔、接口切换和计数器重置时显示「—」。
+
+## 菜单栏整理
+在组合图标的面板中打开 **菜单栏收纳 → 管理应用分组**，按提示授予辅助功能权限，再点“刷新”。列表来自系统设置的“允许在菜单栏显示”。首次读取或系统设置切到其他页面后，Ashmactool 会打开菜单栏设置页。分组操作会变更 macOS 的对应开关，写入后逐项回读。同一应用的多个状态图标会一起变化。
+
+- **跟随系统**是默认选项。首次加入分组时记录原开关状态，选回“跟随系统”可恢复该应用，窗口底部可一次恢复全部。
+- **常显**打开系统开关，**按需展开**随箭头或全局快捷键 ⌥⌘B 收放，**长期隐藏**在普通展开时也保持关闭。退出工具后，系统保留当前开关，可直接在系统设置中调整。
+- **收纳面板**列出按需展开的应用。点击应用可调用其无障碍菜单项，多个图标会提供选择。在管理窗口拖动已分组的应用可调整面板顺序。应用未运行或不支持菜单动作时，可用“在菜单栏展开”。
+- 可开启悬停展开，或设置原地展开后 5、10、15、30 秒自动收起。系统图标仍由 macOS 管理。屏幕录制权限与此功能无关。
+
+此功能在 Ashmactool 进程内运行，分组保存在本机的 `menu-bar.plist`。系统设置中途关闭或权限被撤回时，可以通过“继续上次未完成的更改”重试。旧版 macOS 仍可使用原有工具。
 
 ## Wi-Fi / 电量 / 蓝牙组合图标
 
@@ -39,7 +57,9 @@ Rust 编写的 macOS 菜单栏小工具箱。原生 AppKit 界面、单进程、
 - Wi-Fi 关闭或硬件不可用时，外层上弧断为两瓣，中间弧保持完整，不使用斜线；打开但未连接时，弧线保持完整并变淡。
 - Wi-Fi、蓝牙和电量状态都有文字提示与无障碍描述。
 
-点击展开原生菜单，可查看 Wi-Fi 连接状态、系统允许提供的网络名称、RSSI、噪声、速率、信道，以及电量、充电状态和系统提供的预计时间，并进入对应系统设置。蓝牙行显示是否有设备连接，点击可打开蓝牙设置。macOS 可能出于定位隐私限制隐藏网络名称；本工具不请求定位，也不绕过限制，仍可显示已连接状态与可用参数。信息不上传、不记录网络名称。
+点击 Wi-Fi 可选择真实网络。第一次在选网页面点击“允许查看附近网络”后，由 macOS 请求定位授权，用于读取附近网络名称。扫描和连接通过 CoreWLAN 在后台执行。选中受保护的个人网络时，面板可接收密码；已知网络可按系统权限使用已存密码。开放网络可直接加入。企业账号网络支持用户名和密码，证书或描述文件网络可从 Wi-Fi 设置进入系统配置。仅在回读当前连接与目标网络一致后显示勾选。应用不保存或上传网络密码。
+
+Wi-Fi 的连接速率、信号强度、噪声和信道位于“连接详情”。电池卡片内可开关菜单栏百分比；蓝牙卡片可直达系统蓝牙设置。首页直接控制防止屏幕自动熄灭。
 
 蓝牙状态使用 IOBluetooth 的连接信息，并补充 IOKit 中已挂载的蓝牙 HID 设备，覆盖常见键鼠等低功耗外设；不发起扫描、配对或连接，不读取键鼠输入，也不记录设备名称或地址。专用应用建立的非 HID BLE 连接可能不出现在这些系统接口中。系统不提供信息时显示“状态暂不可用”，不会假装已断开。
 
@@ -78,18 +98,20 @@ Rust 编写的 macOS 菜单栏小工具箱。原生 AppKit 界面、单进程、
 应用异常退出后，下次启动会尝试恢复快照。也可以在关闭应用后执行：
 
 ```sh
-/Applications/Ashmactool.app/Contents/MacOS/ashmactool --restore
+/Applications/AshKit.app/Contents/MacOS/ashmactool --restore
 ```
 
 ## 构建与验证
 
-需要 macOS、Xcode Command Line Tools 和 Rust 1.85 或更新版本。
+需要 macOS、带有 Swift 编译器的 Xcode Command Line Tools，以及 Rust 1.85 或更新版本。
 
 ```sh
 git clone https://github.com/ashlikesky/Ashmactool.git
 cd Ashmactool
 cargo build --release --locked
 cargo test --locked
+swiftc src/organizer/Controls.swift tests/MenuOrganizerCheck.swift -o /tmp/ashmactool-group-check
+/tmp/ashmactool-group-check
 cargo clippy --all-targets --locked -- -D warnings
 cargo run --locked -- --status-doctor
 cargo run --locked -- --status-icon-test
@@ -104,10 +126,11 @@ cargo run --locked -- --ui-smoke-test
 
 `--status-doctor`、`--status-icon-test`、`--status-preview DIRECTORY`、`--doctor`、`--inspect FILE.cape`、`--preview DIRECTORY`、`--preview-all DIRECTORY` 不替换当前系统指针。`--self-test` 短暂注册样式，回读并立即恢复，检查保存的原始像素（沙滩球使用上文说明的 24 帧恢复形式）。`--power-self-test` 创建电源请求，回读后立即释放。`--ui-smoke-test` 通过 AppKit 动作分发验证菜单，结束时恢复配置；不启用登录启动。指针测试需要先退出正在运行的本应用。
 
-打包默认输出到项目上一级；可设置 `ASHMACTOOL_OUTPUT_DIR`。支持 `CARGO_TARGET_DIR`，无需将编译缓存放在源码目录。包内嵌入完整 `AppIcon.icns`；图标来源和提示词见 [assets/ICON.md](assets/ICON.md)。
+打包默认输出到项目的 `dist/` 目录；可设置 `ASHMACTOOL_OUTPUT_DIR`。支持 `CARGO_TARGET_DIR`，无需将编译缓存放在源码目录。包内嵌入完整 `AppIcon.icns`；图标设计见 [assets/ICON.md](assets/ICON.md)。
 
 ## 代码结构
 
+- `src/panel/`：SwiftUI 状态面板、定位授权和 CoreWLAN 真实选网连接。
 - `app.rs`：原生菜单、工具状态、导入和登录启动。
 - `status_icon.rs`：同圆的 Wi-Fi / 电量图标、外观适配和状态预览。
 - `system_status.rs`：只读系统快照、Wi-Fi 事件和电源通知订阅。
